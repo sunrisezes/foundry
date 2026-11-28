@@ -6,7 +6,7 @@ import Match from '../models/Match.js';
 import Claim from '../models/Claim.js';
 import { adminOnly, protect } from '../middleware/auth.js';
 import { imageUpload } from '../middleware/upload.js';
-import { extractEmbedding, findAndSaveMatches } from '../services/visionMatcher.js';
+import { areItemsCompatible, extractEmbedding, findAndSaveMatches } from '../services/visionMatcher.js';
 import { publishMatchUpdates } from '../services/matchEvents.js';
 import { deleteStoredImage, persistUploadedImage } from '../services/imageStorage.js';
 
@@ -235,8 +235,16 @@ router.get('/:id/matches', protect, async (req, res, next) => {
     const matches = await Match.find({ $or: [{ lostItem: item._id }, { foundItem: item._id }] })
       .populate({ path: 'lostItem', select: '-embedding', populate: { path: 'postedBy', select: 'name department' } })
       .populate({ path: 'foundItem', select: '-embedding', populate: { path: 'postedBy', select: 'name department' } })
-      .sort({ totalScore: -1 }).lean();
-    return res.json({ matches: matches.filter((match) => match.lostItem && match.foundItem) });
+      .sort({ createdAt: -1, totalScore: -1 }).lean();
+    const staleMatches = matches.filter((match) => match.lostItem && match.foundItem
+      && match.source !== 'claim' && !areItemsCompatible(match.lostItem, match.foundItem));
+    if (staleMatches.length) {
+      await Match.deleteMany({ _id: { $in: staleMatches.map((match) => match._id) }, source: { $ne: 'claim' } });
+      publishMatchUpdates();
+    }
+    const visibleMatches = matches.filter((match) => match.lostItem && match.foundItem
+      && (match.source === 'claim' || areItemsCompatible(match.lostItem, match.foundItem)));
+    return res.json({ matches: visibleMatches });
   } catch (error) {
     return next(error);
   }

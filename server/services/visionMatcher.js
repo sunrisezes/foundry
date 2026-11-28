@@ -3,6 +3,11 @@ import Item from '../models/Item.js';
 import Match from '../models/Match.js';
 
 const MATCH_THRESHOLD = 0.55;
+const GENERIC_ITEM_WORDS = new Set([
+  'a', 'an', 'the', 'is', 'it', 'this', 'that', 'my', 'with', 'and', 'found', 'lost', 'item', 'report',
+  'color', 'colour', 'red', 'blue', 'black', 'white', 'gray', 'grey', 'green', 'yellow', 'pink', 'purple',
+  'orange', 'silver', 'gold', 'new', 'old', 'small', 'large'
+]);
 const ZONE_NEIGHBORS = {
   Library: ['Student Center', 'Arts Building', 'Administration'],
   'Student Center': ['Library', 'Dining Hall', 'Sports Complex'],
@@ -163,6 +168,19 @@ function categoryAndTimeSimilarity(first, second) {
   return categoryScore + timeScore;
 }
 
+function itemWords(item) {
+  const words = `${item.title || ''} ${item.description || ''}`.toLowerCase().match(/[a-z0-9]+/g) || [];
+  return new Set(words
+    .map((word) => word.length > 4 && word.endsWith('s') ? word.slice(0, -1) : word)
+    .filter((word) => word.length > 2 && !GENERIC_ITEM_WORDS.has(word)));
+}
+
+export function areItemsCompatible(first, second) {
+  if (first.category === second.category) return true;
+  const secondWords = itemWords(second);
+  return [...itemWords(first)].some((word) => secondWords.has(word));
+}
+
 export function scoreItemPair(first, second) {
   const visualScore = cosineSimilarity(first.embedding, second.embedding);
   const locationScore = locationSimilarity(first.locationTag, second.locationTag);
@@ -187,13 +205,16 @@ export async function findAndSaveMatches(item) {
   for (const candidate of candidates) {
     const scores = scoreItemPair(item, candidate);
     const { totalScore } = scores;
-    if (totalScore < MATCH_THRESHOLD) continue;
-
     const lostItem = item.type === 'lost' ? item._id : candidate._id;
     const foundItem = item.type === 'found' ? item._id : candidate._id;
+    if (!areItemsCompatible(item, candidate) || totalScore < MATCH_THRESHOLD) {
+      await Match.deleteOne({ lostItem, foundItem, source: { $ne: 'claim' } });
+      continue;
+    }
+
     const match = await Match.findOneAndUpdate(
       { lostItem, foundItem },
-      { $setOnInsert: { lostItem, foundItem, ...scores } },
+      { $setOnInsert: { lostItem, foundItem, ...scores, source: 'automatic' } },
       { upsert: true, new: true, setDefaultsOnInsert: true }
     );
     results.push(match);

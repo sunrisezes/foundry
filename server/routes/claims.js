@@ -83,7 +83,7 @@ router.post('/', protect, async (req, res, next) => {
       const scores = scoreItemPair(lostItem, item);
       match = await Match.findOneAndUpdate(
         { lostItem: lostItem._id, foundItem: item._id },
-        { $set: { ...scores, status: 'pending' } },
+        { $set: { ...scores, source: 'claim', status: 'pending' } },
         { upsert: true, new: true, setDefaultsOnInsert: true }
       );
     }

@@ -7,6 +7,7 @@ const matchSchema = new mongoose.Schema({
   locationScore: { type: Number, required: true, min: 0, max: 1 },
   categoryScore: { type: Number, required: true, min: 0, max: 1 },
   totalScore: { type: Number, required: true, min: 0, max: 1, index: true },
+  source: { type: String, enum: ['automatic', 'claim'], default: 'automatic' },
   status: { type: String, enum: ['pending', 'confirmed', 'dismissed'], default: 'pending', index: true }
 }, { timestamps: { createdAt: true, updatedAt: false } });
 

@@ -3,6 +3,7 @@ import Match from '../models/Match.js';
 import Item from '../models/Item.js';
 import { protect } from '../middleware/auth.js';
 import { publishMatchUpdates, subscribeToMatchUpdates } from '../services/matchEvents.js';
+import { areItemsCompatible } from '../services/visionMatcher.js';
 
 const router = Router();
 
@@ -28,7 +29,15 @@ router.get('/', protect, async (req, res, next) => {
       .populate({ path: 'lostItem', match: { deletedAt: null }, select: '-embedding', populate: { path: 'postedBy', select: 'name department' } })
       .populate({ path: 'foundItem', match: { deletedAt: null }, select: '-embedding', populate: { path: 'postedBy', select: 'name department' } })
       .sort({ createdAt: -1, totalScore: -1 }).lean();
-    return res.json({ matches: matches.filter((match) => match.lostItem && match.foundItem) });
+    const staleMatches = matches.filter((match) => match.lostItem && match.foundItem
+      && match.source !== 'claim' && !areItemsCompatible(match.lostItem, match.foundItem));
+    if (staleMatches.length) {
+      await Match.deleteMany({ _id: { $in: staleMatches.map((match) => match._id) }, source: { $ne: 'claim' } });
+      publishMatchUpdates();
+    }
+    const visibleMatches = matches.filter((match) => match.lostItem && match.foundItem
+      && (match.source === 'claim' || areItemsCompatible(match.lostItem, match.foundItem)));
+    return res.json({ matches: visibleMatches });
   } catch (error) {
     return next(error);
   }

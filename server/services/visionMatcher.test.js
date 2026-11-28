@@ -7,7 +7,7 @@ import test from 'node:test';
 
 process.env.RENDER = 'true';
 delete process.env.VISION_OFFLINE;
-const { extractEmbedding, cosineSimilarity, scoreItemPair } = await import('./visionMatcher.js');
+const { areItemsCompatible, extractEmbedding, cosineSimilarity, scoreItemPair } = await import('./visionMatcher.js');
 
 test('uses the lightweight Render descriptor, which is deterministic and normalized', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'campus-vision-'));
@@ -50,4 +50,15 @@ test('scores a manually linked claim using the same weighted match factors', () 
   assert.equal(scores.locationScore, 0.2);
   assert.equal(scores.categoryScore, 0.5);
   assert.ok(Math.abs(scores.totalScore - 0.425) < 1e-12);
+});
+
+test('rejects cross-category visual matches without shared identifying words', () => {
+  assert.equal(areItemsCompatible(
+    { category: 'ID & Cards', title: 'rtx', description: 'rtx color' },
+    { category: 'Other', title: 'shoes', description: 'red shoes' }
+  ), false);
+  assert.equal(areItemsCompatible(
+    { category: 'ID & Cards', title: 'rtx', description: 'rtx color' },
+    { category: 'Other', title: 'rtx', description: 'graphics card' }
+  ), true);
 });
