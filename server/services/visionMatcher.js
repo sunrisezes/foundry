@@ -163,6 +163,18 @@ function categoryAndTimeSimilarity(first, second) {
   return categoryScore + timeScore;
 }
 
+export function scoreItemPair(first, second) {
+  const visualScore = cosineSimilarity(first.embedding, second.embedding);
+  const locationScore = locationSimilarity(first.locationTag, second.locationTag);
+  const categoryScore = categoryAndTimeSimilarity(first, second);
+  return {
+    visualScore,
+    locationScore,
+    categoryScore,
+    totalScore: visualScore * 0.65 + locationScore * 0.25 + categoryScore * 0.1
+  };
+}
+
 export async function findAndSaveMatches(item) {
   const candidates = await Item.find({
     _id: { $ne: item._id },
@@ -173,17 +185,15 @@ export async function findAndSaveMatches(item) {
   const results = [];
 
   for (const candidate of candidates) {
-    const visualScore = cosineSimilarity(item.embedding, candidate.embedding);
-    const locationScore = locationSimilarity(item.locationTag, candidate.locationTag);
-    const categoryScore = categoryAndTimeSimilarity(item, candidate);
-    const totalScore = visualScore * 0.65 + locationScore * 0.25 + categoryScore * 0.1;
+    const scores = scoreItemPair(item, candidate);
+    const { totalScore } = scores;
     if (totalScore < MATCH_THRESHOLD) continue;
 
     const lostItem = item.type === 'lost' ? item._id : candidate._id;
     const foundItem = item.type === 'found' ? item._id : candidate._id;
     const match = await Match.findOneAndUpdate(
       { lostItem, foundItem },
-      { $setOnInsert: { lostItem, foundItem, visualScore, locationScore, categoryScore, totalScore } },
+      { $setOnInsert: { lostItem, foundItem, ...scores } },
       { upsert: true, new: true, setDefaultsOnInsert: true }
     );
     results.push(match);

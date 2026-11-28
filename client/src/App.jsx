@@ -23,6 +23,13 @@ function App() {
   const navigate = useNavigate();
   const pendingAction = useRef(null);
   const refreshData = () => setDataRevision((revision) => revision + 1);
+  const publishMatchesChanged = () => {
+    refreshData();
+    if (typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel('foundry-data');
+    channel.postMessage({ type: 'matches-updated' });
+    channel.close();
+  };
   const publishCreatedItem = (item) => {
     setCreatedItem(item);
     refreshData();
@@ -36,9 +43,12 @@ function App() {
     if (typeof BroadcastChannel === 'undefined') return undefined;
     const channel = new BroadcastChannel('foundry-data');
     const handleMessage = (event) => {
-      if (event.data?.type !== 'item-created' || !event.data.item) return;
-      setCreatedItem(event.data.item);
-      refreshData();
+      if (event.data?.type === 'item-created' && event.data.item) {
+        setCreatedItem(event.data.item);
+        refreshData();
+      } else if (event.data?.type === 'matches-updated') {
+        refreshData();
+      }
     };
     channel.addEventListener('message', handleMessage);
     return () => {
@@ -139,7 +149,7 @@ function App() {
 
       <main className="page-container">
         <Routes>
-          <Route path="/" element={<Discover user={user} dataRevision={dataRevision} createdItem={createdItem} onRequireAuth={requireAuth} onReport={() => requireAuth(() => setReportOpen(true))} setToast={setToast} />} />
+          <Route path="/" element={<Discover user={user} dataRevision={dataRevision} createdItem={createdItem} onRequireAuth={requireAuth} onReport={() => requireAuth(() => setReportOpen(true))} onMatchesChanged={publishMatchesChanged} setToast={setToast} />} />
           <Route path="/matches" element={<Matches user={user} dataRevision={dataRevision} onRequireAuth={requireAuth} setToast={setToast} />} />
           <Route path="/claims" element={<Claims user={user} dataRevision={dataRevision} onDataChanged={refreshData} onRequireAuth={requireAuth} setToast={setToast} />} />
           <Route path="/my-items" element={<MyItems user={user} dataRevision={dataRevision} onRequireAuth={requireAuth} setToast={setToast} />} />
@@ -196,7 +206,7 @@ function App() {
   );
 }
 
-function Discover({ user, dataRevision, createdItem, onRequireAuth, onReport, setToast }) {
+function Discover({ user, dataRevision, createdItem, onRequireAuth, onReport, onMatchesChanged, setToast }) {
   const [items, setItems] = useState([]);
   const [filters, setFilters] = useState({ search: '', type: '', category: '', locationTag: '' });
   const [loading, setLoading] = useState(true);
@@ -287,7 +297,7 @@ function Discover({ user, dataRevision, createdItem, onRequireAuth, onReport, se
       </section>
       <section className="bottom-cta"><div className="cta-icon"><CircleHelp size={21} /></div><div><h3>Can’t find what you’re looking for?</h3><p>Post a lost item and let the campus community keep an eye out.</p></div><button className="button button-light" onClick={onReport}>Report a lost item <ArrowRight size={16} /></button></section>
       {selected && <ItemModal item={selected} user={user} onClose={() => setSelected(null)} onClaim={() => { setSelected(null); onRequireAuth(() => setClaimItem(selected)); }} />}
-      {claimItem && <ClaimModal item={claimItem} onClose={() => setClaimItem(null)} onSubmitted={() => { setClaimItem(null); setToast('Your claim was sent to the reporter.'); }} />}
+      {claimItem && <ClaimModal item={claimItem} onClose={() => setClaimItem(null)} onSubmitted={(linkedToMatch) => { setClaimItem(null); if (linkedToMatch) onMatchesChanged(); setToast(linkedToMatch ? 'Your claim was sent to the reporter and added to My matches.' : 'Your claim was sent to the reporter.'); }} />}
     </>
   );
 }
@@ -337,23 +347,53 @@ function ItemModal({ item, user, onClose, onClaim }) {
 
 function ClaimModal({ item, onClose, onSubmitted }) {
   const [answer, setAnswer] = useState('');
+  const [lostItems, setLostItems] = useState([]);
+  const [lostItemId, setLostItemId] = useState('');
+  const [lostItemsLoading, setLostItemsLoading] = useState(true);
+  const [lostItemsError, setLostItemsError] = useState('');
+  const [lostItemsRetry, setLostItemsRetry] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    setLostItemsLoading(true);
+    setLostItemsError('');
+    api('/items/mine').then(({ items }) => {
+      if (!active) return;
+      const reports = items.filter((report) => report.type === 'lost' && !report.deletedAt && ['open', 'matched'].includes(report.status));
+      setLostItems(reports);
+      setLostItemId(reports.length === 1 ? reports[0]._id : '');
+    }).catch((requestError) => {
+      if (active) setLostItemsError(requestError.message);
+    }).finally(() => {
+      if (active) setLostItemsLoading(false);
+    });
+    return () => { active = false; };
+  }, [lostItemsRetry]);
   const submit = async (event) => {
     event.preventDefault();
     setBusy(true); setError('');
     try {
-      await api('/claims', { method: 'POST', body: JSON.stringify({ itemId: item._id, verificationAnswer: answer }) });
-      onSubmitted();
+      await api('/claims', { method: 'POST', body: JSON.stringify({ itemId: item._id, lostItemId: lostItemId || undefined, verificationAnswer: answer }) });
+      onSubmitted(Boolean(lostItemId));
     } catch (requestError) { setError(requestError.message); } finally { setBusy(false); }
   };
   return <Modal onClose={onClose}><form className="form-panel claim-form" onSubmit={submit}>
     <div className="modal-heading"><div className="modal-icon"><ShieldCheck size={19} /></div><div><div className="eyebrow eyebrow-dark">CLAIM AN ITEM</div><h2>Is this yours?</h2></div></div>
     <div className="claim-item-summary"><img src={imageUrl(item.imageUrl)} alt="" /><span><b>{item.title}</b><small>{item.locationTag} · {formatDate(item.itemDate)}</small></span></div>
     <p className="form-intro">Tell the reporter something that helps verify you’re the owner. Your answer is only shared with them.</p>
+    {lostItemsLoading && <p className="form-intro">Loading your lost reports…</p>}
+    {lostItemsError && <><InlineError>{lostItemsError}</InlineError><button type="button" className="text-link" onClick={() => setLostItemsRetry((retry) => retry + 1)}>Retry loading reports</button></>}
+    {!lostItemsLoading && !lostItemsError && lostItems.length > 0 && <label className="field-label">Which lost report is this claim for?
+      <select required value={lostItemId} onChange={(event) => setLostItemId(event.target.value)}>
+        <option value="">Select a lost report</option>
+        {lostItems.map((report) => <option key={report._id} value={report._id}>{report.title}</option>)}
+      </select>
+    </label>}
+    {!lostItemsLoading && !lostItemsError && lostItems.length === 0 && <p className="form-intro">You have no open lost reports to link. You can still send the claim, but it won’t appear in My matches until there is a lost report to connect it to.</p>}
     <label className="field-label">{item.verificationQuestion || 'What details can help verify this item belongs to you?'}<textarea required minLength="3" maxLength="1000" rows="4" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Share a specific detail only the owner would know..." /></label>
     {error && <InlineError>{error}</InlineError>}
-    <button className="button button-primary button-full" disabled={busy}>{busy ? 'Sending claim…' : 'Send claim request'} <ArrowRight size={16} /></button>
+    <button className="button button-primary button-full" disabled={busy || lostItemsLoading || Boolean(lostItemsError) || (lostItems.length > 0 && !lostItemId)}>{busy ? 'Sending claim…' : 'Send claim request'} <ArrowRight size={16} /></button>
   </form></Modal>;
 }
 
@@ -388,7 +428,7 @@ function Matches({ user, dataRevision, onRequireAuth, setToast }) {
       if (!mine || !other) return null;
       return <article className="match-card" key={match._id}>
         <div className="match-images"><img src={imageUrl(mine.imageUrl)} alt={mine.title} /><span className="match-link-icon"><Sparkles size={15} /></span><img src={imageUrl(other.imageUrl)} alt={other.title} /></div>
-        <div className="match-card-main"><div className="match-topline"><span className={`status-pill status-${match.status}`}>{match.status}</span><span className="match-date">{formatDate(match.createdAt)}</span></div><h3>{other.title}</h3><p>Looks similar to your <b>{mine.type}</b> report, “{mine.title}”.</p><div className="match-tags"><span><MapPin size={13} />{other.locationTag}</span><span><Sparkles size={13} />{other.category}</span></div></div>
+        <div className="match-card-main"><div className="match-topline"><span className={`status-pill status-${match.status}`}>{match.status}</span><span className="match-date">{formatDate(match.createdAt)}</span></div><h3>{other.title}</h3><p>Looks similar to your <b>{mine.type}</b> report, “{mine.title}”.</p><div className="match-tags"><span><Package size={13} />{other.type} report</span><span><MapPin size={13} />{other.locationTag}</span><span><Sparkles size={13} />{other.category}</span></div></div>
         <div className="match-score"><b>{Math.round(match.totalScore * 100)}<small>%</small></b><span>match score</span><div className="score-progress"><i style={{ width: `${Math.round(match.totalScore * 100)}%` }} /></div></div>
         {match.status === 'pending' && <div className="match-actions"><button className="button button-outline button-small" onClick={() => updateMatch(match, 'dismissed')}>Not a match</button><button className="button button-primary button-small" onClick={() => updateMatch(match, 'confirmed')}>This could be it <ArrowRight size={14} /></button></div>}
       </article>;

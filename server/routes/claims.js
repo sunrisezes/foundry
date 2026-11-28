@@ -4,6 +4,7 @@ import Claim from '../models/Claim.js';
 import Item from '../models/Item.js';
 import Match from '../models/Match.js';
 import { protect } from '../middleware/auth.js';
+import { scoreItemPair } from '../services/visionMatcher.js';
 
 const router = Router();
 
@@ -26,11 +27,11 @@ router.get('/', protect, async (req, res, next) => {
 
 router.post('/', protect, async (req, res, next) => {
   try {
-    const { itemId, matchId, verificationAnswer } = req.body;
+    const { itemId, lostItemId, matchId, verificationAnswer } = req.body;
     if (typeof verificationAnswer !== 'string' || !verificationAnswer.trim()) {
       return res.status(400).json({ message: 'Provide an answer to help verify your claim.' });
     }
-    const item = await Item.findOne({ _id: itemId, deletedAt: null });
+    const item = await Item.findOne({ _id: itemId, deletedAt: null }).select('+embedding');
     if (!item) return res.status(404).json({ message: 'Item not found.' });
     if (item.type !== 'found' || !['open', 'matched'].includes(item.status)) {
       return res.status(409).json({ message: 'This found item is not available to claim.' });
@@ -38,11 +39,34 @@ router.post('/', protect, async (req, res, next) => {
     if (item.postedBy.equals(req.user._id)) {
       return res.status(400).json({ message: 'You cannot claim an item you reported.' });
     }
+    let lostItem = null;
+    if (lostItemId) {
+      lostItem = await Item.findOne({
+        _id: lostItemId,
+        postedBy: req.user._id,
+        type: 'lost',
+        status: { $in: ['open', 'matched'] },
+        deletedAt: null
+      }).select('+embedding');
+      if (!lostItem) return res.status(400).json({ message: 'Choose one of your open lost reports to link this claim.' });
+    }
     let match = null;
     if (matchId) {
       match = await Match.findById(matchId);
-      if (!match || ![String(match.foundItem), String(match.lostItem)].includes(String(item._id))) {
+      if (!match || String(match.foundItem) !== String(item._id)) {
         return res.status(400).json({ message: 'That match does not belong to this item.' });
+      }
+      if (lostItem && !lostItem._id.equals(match.lostItem)) {
+        return res.status(400).json({ message: 'That match does not belong to the selected lost report.' });
+      }
+      if (!lostItem) {
+        lostItem = await Item.findOne({
+          _id: match.lostItem,
+          postedBy: req.user._id,
+          type: 'lost',
+          deletedAt: null
+        }).select('+embedding');
+        if (!lostItem) return res.status(403).json({ message: 'Only the lost-item reporter can link this match to a claim.' });
       }
       const activeReports = await Item.countDocuments({
         _id: { $in: [match.lostItem, match.foundItem] },
@@ -54,6 +78,14 @@ router.post('/', protect, async (req, res, next) => {
     }
     const existing = await Claim.findOne({ item: item._id, claimant: req.user._id, status: { $in: ['pending', 'approved'] } });
     if (existing) return res.status(409).json({ message: 'You already have an active claim for this item.' });
+    if (lostItem && !match) {
+      const scores = scoreItemPair(lostItem, item);
+      match = await Match.findOneAndUpdate(
+        { lostItem: lostItem._id, foundItem: item._id },
+        { $set: { ...scores, status: 'pending' } },
+        { upsert: true, new: true, setDefaultsOnInsert: true }
+      );
+    }
     const claim = await Claim.create({
       item: item._id,
       match: match?._id || null,
@@ -61,7 +93,7 @@ router.post('/', protect, async (req, res, next) => {
       ownerOrFinder: item.postedBy,
       verificationAnswer: verificationAnswer.trim()
     });
-    return res.status(201).json({ claim: await claim.populate([{ path: 'item', select: '-embedding' }, { path: 'claimant', select: 'name' }, { path: 'ownerOrFinder', select: 'name' }]) });
+    return res.status(201).json({ claim: await claim.populate([{ path: 'item', select: '-embedding' }, { path: 'match' }, { path: 'claimant', select: 'name' }, { path: 'ownerOrFinder', select: 'name' }]) });
   } catch (error) {
     return next(error);
   }

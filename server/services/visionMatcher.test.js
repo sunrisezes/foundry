@@ -7,7 +7,7 @@ import test from 'node:test';
 
 process.env.RENDER = 'true';
 delete process.env.VISION_OFFLINE;
-const { extractEmbedding, cosineSimilarity } = await import('./visionMatcher.js');
+const { extractEmbedding, cosineSimilarity, scoreItemPair } = await import('./visionMatcher.js');
 
 test('uses the lightweight Render descriptor, which is deterministic and normalized', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'campus-vision-'));
@@ -39,4 +39,15 @@ test('cosine similarity is normalized into a bounded score', () => {
   assert.equal(cosineSimilarity([1, 0], [0, 1]), 0.5);
   assert.equal(cosineSimilarity([1, 0], [-1, 0]), 0);
   assert.equal(cosineSimilarity([1], [1, 0]), 0);
+});
+
+test('scores a manually linked claim using the same weighted match factors', () => {
+  const scores = scoreItemPair(
+    { embedding: [1, 0], locationTag: 'Library', category: 'Keys', itemDate: '2026-01-01' },
+    { embedding: [0, 1], locationTag: 'Other', category: 'Other', itemDate: '2026-01-01' }
+  );
+  assert.equal(scores.visualScore, 0.5);
+  assert.equal(scores.locationScore, 0.2);
+  assert.equal(scores.categoryScore, 0.5);
+  assert.ok(Math.abs(scores.totalScore - 0.425) < 1e-12);
 });
