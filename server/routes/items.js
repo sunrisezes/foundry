@@ -6,7 +6,7 @@ import Match from '../models/Match.js';
 import Claim from '../models/Claim.js';
 import { adminOnly, protect } from '../middleware/auth.js';
 import { imageUpload } from '../middleware/upload.js';
-import { areItemsCompatible, extractEmbedding, findAndSaveMatches } from '../services/visionMatcher.js';
+import { areItemsCompatible, areItemsFromDifferentReporters, extractEmbedding, findAndSaveMatches } from '../services/visionMatcher.js';
 import { publishMatchUpdates } from '../services/matchEvents.js';
 import { deleteStoredImage, persistUploadedImage } from '../services/imageStorage.js';
 
@@ -240,12 +240,14 @@ router.get('/:id/matches', protect, async (req, res, next) => {
       .populate({ path: 'foundItem', select: '-embedding', populate: { path: 'postedBy', select: 'name department' } })
       .sort({ createdAt: -1, totalScore: -1 }).lean();
     const staleMatches = matches.filter((match) => match.lostItem && match.foundItem
-      && match.source !== 'claim' && !areItemsCompatible(match.lostItem, match.foundItem, match.visualScore));
+      && match.source !== 'claim' && (!areItemsFromDifferentReporters(match.lostItem, match.foundItem)
+        || !areItemsCompatible(match.lostItem, match.foundItem, match.visualScore)));
     if (staleMatches.length) {
       await Match.deleteMany({ _id: { $in: staleMatches.map((match) => match._id) }, source: { $ne: 'claim' } });
       publishMatchUpdates();
     }
     const visibleMatches = matches.filter((match) => match.lostItem && match.foundItem
+      && areItemsFromDifferentReporters(match.lostItem, match.foundItem)
       && (match.source === 'claim' || areItemsCompatible(match.lostItem, match.foundItem, match.visualScore)));
     return res.json({ matches: visibleMatches });
   } catch (error) {

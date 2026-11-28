@@ -175,6 +175,17 @@ function itemWords(item) {
     .filter((word) => word.length > 2 && !GENERIC_ITEM_WORDS.has(word)));
 }
 
+function reporterId(item) {
+  const reporter = item.postedBy;
+  return reporter?._id ? String(reporter._id) : reporter ? String(reporter) : null;
+}
+
+export function areItemsFromDifferentReporters(first, second) {
+  const firstReporter = reporterId(first);
+  const secondReporter = reporterId(second);
+  return !firstReporter || !secondReporter || firstReporter !== secondReporter;
+}
+
 export function areItemsCompatible(first, second, visualScore = 0) {
   const secondWords = itemWords(second);
   const sharesIdentifyingTerm = [...itemWords(first)].some((word) => secondWords.has(word));
@@ -203,10 +214,15 @@ export async function findAndSaveMatches(item) {
   const results = [];
 
   for (const candidate of candidates) {
-    const scores = scoreItemPair(item, candidate);
-    const { totalScore } = scores;
     const lostItem = item.type === 'lost' ? item._id : candidate._id;
     const foundItem = item.type === 'found' ? item._id : candidate._id;
+    if (!areItemsFromDifferentReporters(item, candidate)) {
+      await Match.deleteOne({ lostItem, foundItem, source: { $ne: 'claim' } });
+      continue;
+    }
+
+    const scores = scoreItemPair(item, candidate);
+    const { totalScore } = scores;
     if (!areItemsCompatible(item, candidate, scores.visualScore) || totalScore < MATCH_THRESHOLD) {
       await Match.deleteOne({ lostItem, foundItem, source: { $ne: 'claim' } });
       continue;

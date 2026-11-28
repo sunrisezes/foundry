@@ -7,7 +7,13 @@ import test from 'node:test';
 
 process.env.RENDER = 'true';
 delete process.env.VISION_OFFLINE;
-const { areItemsCompatible, extractEmbedding, cosineSimilarity, scoreItemPair } = await import('./visionMatcher.js');
+const {
+  areItemsCompatible,
+  areItemsFromDifferentReporters,
+  extractEmbedding,
+  cosineSimilarity,
+  scoreItemPair
+} = await import('./visionMatcher.js');
 
 test('uses the lightweight Render descriptor, which is deterministic and normalized', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'campus-vision-'));
@@ -50,6 +56,17 @@ test('scores a manually linked claim using the same weighted match factors', () 
   assert.equal(scores.locationScore, 0.2);
   assert.equal(scores.categoryScore, 0.5);
   assert.ok(Math.abs(scores.totalScore - 0.425) < 1e-12);
+});
+
+test('does not match lost and found reports from the same reporter', () => {
+  assert.equal(areItemsFromDifferentReporters(
+    { postedBy: 'lost-owner' },
+    { postedBy: 'found-owner' }
+  ), true);
+  assert.equal(areItemsFromDifferentReporters(
+    { postedBy: { _id: 'same-owner' } },
+    { postedBy: 'same-owner' }
+  ), false);
 });
 
 test('rejects cross-category visual matches without shared identifying words', () => {

@@ -3,7 +3,7 @@ import Match from '../models/Match.js';
 import Item from '../models/Item.js';
 import { protect } from '../middleware/auth.js';
 import { publishMatchUpdates, subscribeToMatchUpdates } from '../services/matchEvents.js';
-import { areItemsCompatible } from '../services/visionMatcher.js';
+import { areItemsCompatible, areItemsFromDifferentReporters } from '../services/visionMatcher.js';
 
 const router = Router();
 
@@ -33,13 +33,15 @@ router.get('/', protect, async (req, res, next) => {
       .populate({ path: 'foundItem', match: { deletedAt: null }, select: '-embedding', populate: { path: 'postedBy', select: 'name department' } })
       .sort({ createdAt: -1, totalScore: -1 }).lean();
     const staleMatches = matches.filter((match) => match.lostItem && match.foundItem
-      && match.source !== 'claim' && !areItemsCompatible(match.lostItem, match.foundItem, match.visualScore));
+      && match.source !== 'claim' && (!areItemsFromDifferentReporters(match.lostItem, match.foundItem)
+        || !areItemsCompatible(match.lostItem, match.foundItem, match.visualScore)));
     if (staleMatches.length) {
       await Match.deleteMany({ _id: { $in: staleMatches.map((match) => match._id) }, source: { $ne: 'claim' } });
       publishMatchUpdates();
     }
     const visibleMatches = matches.filter((match) => match.lostItem && match.foundItem
       && isLostReporter(match, req.user._id)
+      && areItemsFromDifferentReporters(match.lostItem, match.foundItem)
       && (match.source === 'claim' || areItemsCompatible(match.lostItem, match.foundItem, match.visualScore)));
     return res.json({ matches: visibleMatches });
   } catch (error) {
@@ -58,6 +60,9 @@ router.patch('/:id', protect, async (req, res, next) => {
     if (!match.lostItem || !match.foundItem) return res.status(404).json({ message: 'A report in this match no longer exists.' });
     if (match.lostItem.deletedAt || match.foundItem.deletedAt) {
       return res.status(409).json({ message: 'This match includes a report that has been removed.' });
+    }
+    if (!areItemsFromDifferentReporters(match.lostItem, match.foundItem)) {
+      return res.status(409).json({ message: 'Reports from the same person cannot be matched.' });
     }
     if (!isLostReporter(match, req.user._id) && req.user.role !== 'admin') {
       return res.status(403).json({ message: 'Only the lost-item reporter can update this match.' });
