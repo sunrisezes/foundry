@@ -374,8 +374,8 @@ function ClaimModal({ item, onClose, onSubmitted }) {
     event.preventDefault();
     setBusy(true); setError('');
     try {
-      await api('/claims', { method: 'POST', body: JSON.stringify({ itemId: item._id, lostItemId: lostItemId || undefined, verificationAnswer: answer }) });
-      onSubmitted(Boolean(lostItemId));
+      const { claim } = await api('/claims', { method: 'POST', body: JSON.stringify({ itemId: item._id, lostItemId: lostItemId || undefined, verificationAnswer: answer }) });
+      onSubmitted(Boolean(claim?.match));
     } catch (requestError) { setError(requestError.message); } finally { setBusy(false); }
   };
   return <Modal onClose={onClose}><form className="form-panel claim-form" onSubmit={submit}>
