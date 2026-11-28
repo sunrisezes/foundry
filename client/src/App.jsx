@@ -5,7 +5,7 @@ import {
   KeyRound, LayoutGrid, LogOut, Mail, MapPin, MessageCircle, Package, Pencil, Plus, Search, Send, ShieldCheck,
   Sparkles, Upload, UserRound, X
 } from 'lucide-react';
-import { api, imageUrl } from './api.js';
+import { api, imageUrl, watchMatchUpdates } from './api.js';
 
 const categories = ['Electronics', 'ID & Cards', 'Bags & Wallets', 'Keys', 'Bottles & Accessories', 'Books & Notes', 'Other'];
 const zones = ['Library', 'Student Center', 'Science Building', 'Engineering Building', 'Arts Building', 'Administration', 'Sports Complex', 'Residence Hall', 'Dining Hall', 'Other'];
@@ -402,6 +402,10 @@ function Matches({ user, dataRevision, onRequireAuth, setToast }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
+  useEffect(() => {
+    if (!user) return undefined;
+    return watchMatchUpdates(() => setReload((value) => value + 1));
+  }, [user]);
   useEffect(() => {
     if (!user) { setLoading(false); return; }
     let active = true;

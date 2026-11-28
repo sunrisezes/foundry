@@ -31,6 +31,63 @@ export async function api(path, options = {}) {
   throw new Error('Unable to complete the request.');
 }
 
+export function watchMatchUpdates(onUpdate) {
+  let controller = new AbortController();
+  let retryTimer;
+  let retryDelay = 1000;
+  let stopped = false;
+
+  const connect = async () => {
+    const token = localStorage.getItem('campus-token');
+    if (!token || stopped) return;
+    try {
+      const response = await fetch(`${API_ROOT}/api/matches/events`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+        signal: controller.signal
+      });
+      if (response.status === 401 || response.status === 403) {
+        throw new Error(`Match updates were rejected (${response.status}).`);
+      }
+      if (!response.ok) throw new Error(`Match updates failed (${response.status}).`);
+      if (!response.body) throw new Error('The match updates stream is unavailable.');
+
+      retryDelay = 1000;
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (!stopped) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const blocks = buffer.split(/\r?\n\r?\n/);
+        buffer = blocks.pop() || '';
+        for (const block of blocks) {
+          const eventLines = block.split(/\r?\n/);
+          if (eventLines.includes('event: ready') || eventLines.includes('event: matches-updated')) onUpdate();
+        }
+      }
+      if (!stopped) throw new Error('The match updates stream closed unexpectedly.');
+    } catch (error) {
+      if (stopped || error.name === 'AbortError') return;
+      console.error(`Match updates disconnected: ${error.message}`);
+      if (error.message.includes('(401)') || error.message.includes('(403)')) return;
+      retryTimer = window.setTimeout(() => {
+        controller = new AbortController();
+        connect();
+      }, retryDelay);
+      retryDelay = Math.min(retryDelay * 2, 30_000);
+    }
+  };
+
+  connect();
+  return () => {
+    stopped = true;
+    clearTimeout(retryTimer);
+    controller.abort();
+  };
+}
+
 export function imageUrl(path) {
   if (!path) return '';
   if (/^https?:\/\//i.test(path)) return path;

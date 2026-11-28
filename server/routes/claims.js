@@ -4,6 +4,7 @@ import Claim from '../models/Claim.js';
 import Item from '../models/Item.js';
 import Match from '../models/Match.js';
 import { protect } from '../middleware/auth.js';
+import { publishMatchUpdates } from '../services/matchEvents.js';
 import { scoreItemPair } from '../services/visionMatcher.js';
 
 const router = Router();
@@ -93,6 +94,7 @@ router.post('/', protect, async (req, res, next) => {
       ownerOrFinder: item.postedBy,
       verificationAnswer: verificationAnswer.trim()
     });
+    if (match) publishMatchUpdates();
     return res.status(201).json({ claim: await claim.populate([{ path: 'item', select: '-embedding' }, { path: 'match' }, { path: 'claimant', select: 'name' }, { path: 'ownerOrFinder', select: 'name' }]) });
   } catch (error) {
     return next(error);

@@ -7,6 +7,7 @@ import Claim from '../models/Claim.js';
 import { adminOnly, protect } from '../middleware/auth.js';
 import { imageUpload } from '../middleware/upload.js';
 import { extractEmbedding, findAndSaveMatches } from '../services/visionMatcher.js';
+import { publishMatchUpdates } from '../services/matchEvents.js';
 import { deleteStoredImage, persistUploadedImage } from '../services/imageStorage.js';
 
 const router = Router();
@@ -79,6 +80,7 @@ router.post('/', protect, imageUpload.single('image'), async (req, res, next) =>
     storedImage = null;
     uploadedPath = null;
     const matches = await findAndSaveMatches(item);
+    if (matches.length) publishMatchUpdates();
     await item.populate('postedBy', 'name department');
     return res.status(201).json({ item: item.toObject({ transform: (_doc, value) => {
       delete value.embedding;
@@ -173,6 +175,7 @@ router.patch('/:id', protect, imageUpload.single('image'), async (req, res, next
     uploadedPath = null;
     await Match.deleteMany({ $or: [{ lostItem: item._id }, { foundItem: item._id }] });
     const matches = await findAndSaveMatches(item);
+    if (matches.length) publishMatchUpdates();
     if (previousImageUrl !== item.imageUrl) {
       await deleteStoredImage(previousImageUrl, previousImagePublicId);
     }
@@ -303,6 +306,7 @@ router.patch('/:id/restore', protect, async (req, res, next) => {
     item.deletedBy = null;
     await item.save();
     const matches = ['open', 'matched'].includes(item.status) ? await findAndSaveMatches(item) : [];
+    if (matches.length) publishMatchUpdates();
     return res.json({ item: await item.populate('postedBy', 'name department'), matches });
   } catch (error) {
     return next(error);

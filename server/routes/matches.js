@@ -2,8 +2,21 @@ import { Router } from 'express';
 import Match from '../models/Match.js';
 import Item from '../models/Item.js';
 import { protect } from '../middleware/auth.js';
+import { publishMatchUpdates, subscribeToMatchUpdates } from '../services/matchEvents.js';
 
 const router = Router();
+
+router.get('/events', protect, (req, res) => {
+  res.set({
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no'
+  });
+  res.flushHeaders();
+  subscribeToMatchUpdates(res);
+  res.write('event: ready\ndata: {}\n\n');
+});
 
 router.get('/', protect, async (req, res, next) => {
   try {
@@ -14,7 +27,7 @@ router.get('/', protect, async (req, res, next) => {
     })
       .populate({ path: 'lostItem', match: { deletedAt: null }, select: '-embedding', populate: { path: 'postedBy', select: 'name department' } })
       .populate({ path: 'foundItem', match: { deletedAt: null }, select: '-embedding', populate: { path: 'postedBy', select: 'name department' } })
-      .sort({ totalScore: -1, createdAt: -1 }).lean();
+      .sort({ createdAt: -1, totalScore: -1 }).lean();
     return res.json({ matches: matches.filter((match) => match.lostItem && match.foundItem) });
   } catch (error) {
     return next(error);
@@ -39,6 +52,7 @@ router.patch('/:id', protect, async (req, res, next) => {
     }
     match.status = status;
     await match.save();
+    publishMatchUpdates();
     return res.json({ match });
   } catch (error) {
     return next(error);
