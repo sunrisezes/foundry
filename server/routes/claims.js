@@ -78,14 +78,70 @@ router.patch('/:id/status', protect, async (req, res, next) => {
     if (!claim.ownerOrFinder.equals(req.user._id) && req.user.role !== 'admin') {
       return res.status(403).json({ message: 'Only the reporter can decide this claim.' });
     }
-    if (claim.status !== 'pending') return res.status(409).json({ message: 'This claim has already been decided.' });
-    claim.status = status;
-    if (status === 'approved') {
-      claim.handoverCode = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
-      claim.item.status = 'claimed';
-      await claim.item.save();
+    if (status === 'approved' && !claim.item) {
+      return res.status(404).json({ message: 'The item for this claim could not be found.' });
     }
-    await claim.save();
+    if (claim.status === status) {
+      const currentClaim = await Claim.findById(claim._id).select('+handoverCode')
+        .populate({ path: 'item', select: '-embedding' })
+        .populate('claimant', 'name')
+        .populate('ownerOrFinder', 'name');
+      return res.json({ claim: currentClaim });
+    }
+    if (claim.status !== 'pending') return res.status(409).json({ message: 'This claim has already been decided.' });
+
+    if (status === 'approved') {
+      const handoverCode = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+      const approvedClaim = await Claim.findOneAndUpdate(
+        { _id: claim._id, status: 'pending' },
+        { $set: { status: 'approved', handoverCode } },
+        { new: true }
+      );
+      if (!approvedClaim) {
+        const currentClaim = await Claim.findById(claim._id).select('+handoverCode')
+          .populate({ path: 'item', select: '-embedding' })
+          .populate('claimant', 'name')
+          .populate('ownerOrFinder', 'name');
+        if (currentClaim?.status === status) return res.json({ claim: currentClaim });
+        return res.status(409).json({ message: 'This claim has already been decided.' });
+      }
+
+      try {
+        const item = await Item.findOneAndUpdate(
+          { _id: claim.item?._id, deletedAt: null, status: { $in: ['open', 'matched', 'claimed'] } },
+          { $set: { status: 'claimed' } },
+          { new: true }
+        );
+        if (!item) {
+          await Claim.updateOne(
+            { _id: claim._id, status: 'approved', handoverCode },
+            { $set: { status: 'pending', handoverCode: null } }
+          );
+          return res.status(409).json({ message: 'This item is no longer available for handover.' });
+        }
+      } catch (error) {
+        await Claim.updateOne(
+          { _id: claim._id, status: 'approved', handoverCode },
+          { $set: { status: 'pending', handoverCode: null } }
+        );
+        throw error;
+      }
+    } else {
+      const rejectedClaim = await Claim.findOneAndUpdate(
+        { _id: claim._id, status: 'pending' },
+        { $set: { status: 'rejected' } },
+        { new: true }
+      );
+      if (!rejectedClaim) {
+        const currentClaim = await Claim.findById(claim._id).select('+handoverCode')
+          .populate({ path: 'item', select: '-embedding' })
+          .populate('claimant', 'name')
+          .populate('ownerOrFinder', 'name');
+        if (currentClaim?.status === status) return res.json({ claim: currentClaim });
+        return res.status(409).json({ message: 'This claim has already been decided.' });
+      }
+    }
+
     const result = await Claim.findById(claim._id).select('+handoverCode')
       .populate({ path: 'item', select: '-embedding' })
       .populate('claimant', 'name')
@@ -124,14 +180,35 @@ router.post('/:id/complete', protect, async (req, res, next) => {
     if (!claim.claimant.equals(req.user._id) && !claim.ownerOrFinder.equals(req.user._id) && req.user.role !== 'admin') {
       return res.status(403).json({ message: 'Only claim participants can complete the handover.' });
     }
-    if (claim.status !== 'approved' || claim.handoverCode !== handoverCode) {
-      return res.status(400).json({ message: 'The code is incorrect or the claim is not approved.' });
+    if (claim.status === 'completed') {
+      return res.json({ claim: await Claim.findById(claim._id).populate('item', '-embedding') });
     }
-    claim.status = 'completed';
-    claim.handoverCode = null;
-    await claim.save();
-    await Item.findByIdAndUpdate(claim.item, { status: 'resolved' });
-    return res.json({ claim: await Claim.findById(claim._id).populate('item', '-embedding') });
+    if (claim.status !== 'approved') {
+      return res.status(409).json({ message: 'This claim has not been approved for handover.' });
+    }
+    if (claim.handoverCode !== handoverCode) {
+      return res.status(400).json({ message: 'The handover code is incorrect.' });
+    }
+
+    const item = await Item.findByIdAndUpdate(claim.item, { status: 'resolved' });
+    if (!item) return res.status(404).json({ message: 'The item for this claim could not be found.' });
+
+    const completedClaim = await Claim.findOneAndUpdate(
+      { _id: claim._id, status: 'approved', handoverCode },
+      { $set: { status: 'completed', handoverCode: null } },
+      { new: true }
+    );
+    if (!completedClaim) {
+      const currentClaim = await Claim.findById(claim._id);
+      if (currentClaim?.status === 'completed') {
+        return res.json({ claim: await currentClaim.populate('item', '-embedding') });
+      }
+      if (currentClaim?.status !== 'approved') {
+        return res.status(409).json({ message: 'This claim has not been approved for handover.' });
+      }
+      return res.status(400).json({ message: 'The handover code is incorrect.' });
+    }
+    return res.json({ claim: await completedClaim.populate('item', '-embedding') });
   } catch (error) {
     return next(error);
   }

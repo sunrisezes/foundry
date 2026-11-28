@@ -17,9 +17,11 @@ function App() {
   const [authOpen, setAuthOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [toast, setToast] = useState('');
+  const [dataRevision, setDataRevision] = useState(0);
   const location = useLocation();
   const navigate = useNavigate();
   const pendingAction = useRef(null);
+  const refreshData = () => setDataRevision((revision) => revision + 1);
 
   useEffect(() => {
     if (!localStorage.getItem('campus-token')) return;
@@ -113,11 +115,11 @@ function App() {
 
       <main className="page-container">
         <Routes>
-          <Route path="/" element={<Discover user={user} onRequireAuth={requireAuth} onReport={() => requireAuth(() => setReportOpen(true))} setToast={setToast} />} />
-          <Route path="/matches" element={<Matches user={user} onRequireAuth={requireAuth} setToast={setToast} />} />
-          <Route path="/claims" element={<Claims user={user} onRequireAuth={requireAuth} setToast={setToast} />} />
-          <Route path="/my-items" element={<MyItems user={user} onRequireAuth={requireAuth} setToast={setToast} />} />
-          <Route path="/admin/reports" element={<AdminReports user={user} onRequireAuth={requireAuth} setToast={setToast} />} />
+          <Route path="/" element={<Discover user={user} dataRevision={dataRevision} onRequireAuth={requireAuth} onReport={() => requireAuth(() => setReportOpen(true))} setToast={setToast} />} />
+          <Route path="/matches" element={<Matches user={user} dataRevision={dataRevision} onRequireAuth={requireAuth} setToast={setToast} />} />
+          <Route path="/claims" element={<Claims user={user} onDataChanged={refreshData} onRequireAuth={requireAuth} setToast={setToast} />} />
+          <Route path="/my-items" element={<MyItems user={user} dataRevision={dataRevision} onRequireAuth={requireAuth} setToast={setToast} />} />
+          <Route path="/admin/reports" element={<AdminReports user={user} dataRevision={dataRevision} onRequireAuth={requireAuth} setToast={setToast} />} />
           <Route path="/about" element={<InfoPage page="about" />} />
           <Route path="/how-it-works" element={<InfoPage page="how-it-works" />} />
           <Route path="/privacy" element={<InfoPage page="privacy" />} />
@@ -161,6 +163,7 @@ function App() {
 
       {authOpen && <AuthModal onClose={() => setAuthOpen(false)} onAuth={onAuth} />}
       {reportOpen && <ReportModal onClose={() => setReportOpen(false)} onCreated={(matches) => {
+        refreshData();
         setReportOpen(false);
         setToast(matches.length ? `${matches.length} potential ${matches.length === 1 ? 'match' : 'matches'} found.` : 'Your report is live. We’ll keep looking for a match.');
       }} />}
@@ -169,7 +172,7 @@ function App() {
   );
 }
 
-function Discover({ user, onRequireAuth, onReport, setToast }) {
+function Discover({ user, dataRevision, onRequireAuth, onReport, setToast }) {
   const [items, setItems] = useState([]);
   const [filters, setFilters] = useState({ search: '', type: '', category: '', locationTag: '' });
   const [loading, setLoading] = useState(true);
@@ -191,7 +194,7 @@ function Discover({ user, onRequireAuth, onReport, setToast }) {
       if (active) setError(requestError.message);
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [filters, refresh]);
+  }, [filters, refresh, dataRevision]);
 
   const displayed = useMemo(() => [...items].sort((a, b) => sortNewest
     ? new Date(b.createdAt) - new Date(a.createdAt)
@@ -317,7 +320,7 @@ function ClaimModal({ item, onClose, onSubmitted }) {
   </form></Modal>;
 }
 
-function Matches({ user, onRequireAuth, setToast }) {
+function Matches({ user, dataRevision, onRequireAuth, setToast }) {
   const [matches, setMatches] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -329,7 +332,7 @@ function Matches({ user, onRequireAuth, setToast }) {
     api('/matches').then(({ matches: rows }) => { if (active) setMatches(rows); })
       .catch((e) => { if (active) setError(e.message); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [user, reload]);
+  }, [user, reload, dataRevision]);
 
   const updateMatch = async (match, status) => {
     try {
@@ -356,11 +359,13 @@ function Matches({ user, onRequireAuth, setToast }) {
   </div>;
 }
 
-function Claims({ user, onRequireAuth, setToast }) {
+function Claims({ user, onDataChanged, onRequireAuth, setToast }) {
   const [claims, setClaims] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
+  const [busyClaims, setBusyClaims] = useState([]);
+  const busyClaimIds = useRef(new Set());
   useEffect(() => {
     if (!user) { setLoading(false); return; }
     let active = true;
@@ -369,30 +374,47 @@ function Claims({ user, onRequireAuth, setToast }) {
       .catch((e) => { if (active) setError(e.message); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [user, reload]);
-  const mutate = async (claim, action, body) => {
+  const runClaimAction = async (claim, action) => {
+    if (busyClaimIds.current.has(claim._id)) return false;
+    busyClaimIds.current.add(claim._id);
+    setBusyClaims([...busyClaimIds.current]);
+    setError('');
     try {
+      await action();
+      return true;
+    } catch (e) {
+      setError(e.message);
+      return false;
+    } finally {
+      setReload((value) => value + 1);
+      busyClaimIds.current.delete(claim._id);
+      setBusyClaims([...busyClaimIds.current]);
+    }
+  };
+  const mutate = async (claim, action, body) => {
+    return runClaimAction(claim, async () => {
       await api(`/claims/${claim._id}/${action}`, { method: 'POST', body: JSON.stringify(body) });
       setToast(action === 'complete' ? 'Handover complete — the item is resolved.' : 'Message sent.');
-      setReload((value) => value + 1);
-    } catch (e) { setError(e.message); }
+      if (action === 'complete') onDataChanged();
+    });
   };
   const decide = async (claim, status) => {
-    try {
+    return runClaimAction(claim, async () => {
       await api(`/claims/${claim._id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) });
       setToast(status === 'approved' ? 'Claim approved. Share the handover code with the claimant.' : 'Claim declined.');
-      setReload((value) => value + 1);
-    } catch (e) { setError(e.message); }
+      if (status === 'approved') onDataChanged();
+    });
   };
   if (!user) return <SignInPrompt title="Keep the conversation going." detail="Sign in to manage claims, talk with reporters, and arrange a safe handover." onClick={() => onRequireAuth()} />;
   return <div className="subpage">
     <PageHeader eyebrow="SAFE HANDOVERS" title="Claims & messages" description="Review requests and coordinate the next step." icon={<MessageCircle size={20} />} />
     {error && <ErrorBanner message={error} onRetry={() => setReload(reload + 1)} />}
-    {loading ? <Loader /> : claims.length ? <div className="claims-list">{claims.map((claim) => <ClaimCard key={claim._id} claim={claim} user={user} onDecide={decide} onAction={mutate} />)}</div> :
+    {loading ? <Loader /> : claims.length ? <div className="claims-list">{claims.map((claim) => <ClaimCard key={claim._id} claim={claim} user={user} busy={busyClaims.includes(claim._id)} onDecide={decide} onAction={mutate} />)}</div> :
       <div className="empty-state"><span className="empty-illustration"><ShieldCheck size={24} /></span><h3>No active claims</h3><p>When someone claims an item you found — or you reach out about something that may be yours — it’ll show up here.</p><Link className="button button-outline" to="/">Explore the board <ArrowRight size={15} /></Link></div>}
   </div>;
 }
 
-function ClaimCard({ claim, user, onDecide, onAction }) {
+function ClaimCard({ claim, user, busy, onDecide, onAction }) {
   const [message, setMessage] = useState('');
   const [code, setCode] = useState('');
   const isReporter = claim.ownerOrFinder?._id === user.id;
@@ -401,22 +423,22 @@ function ClaimCard({ claim, user, onDecide, onAction }) {
   const sendMessage = (event) => {
     event.preventDefault();
     if (!message.trim()) return;
-    onAction(claim, 'messages', { text: message }).then(() => setMessage(''));
+    onAction(claim, 'messages', { text: message }).then((sent) => { if (sent) setMessage(''); });
   };
   return <article className="claim-card">
     <div className="claim-card-top"><div className="claim-item-title"><img src={imageUrl(claim.item?.imageUrl)} alt="" /><span><b>{claim.item?.title || 'Item report'}</b><small>{isReporter ? 'Claim request received' : 'Your claim request'} · {formatDate(claim.createdAt)}</small></span></div><span className={`status-pill status-${claim.status}`}>{claim.status}</span></div>
     {isReporter && <div className="claim-answer"><b>{claim.claimant?.name} says:</b><p>{claim.verificationAnswer}</p></div>}
-    {claim.status === 'pending' && isReporter && <div className="claim-decision"><button className="button button-outline button-small danger-outline" onClick={() => onDecide(claim, 'rejected')}>Decline</button><button className="button button-primary button-small" onClick={() => onDecide(claim, 'approved')}><Check size={14} /> Approve claim</button></div>}
-    {claim.status === 'approved' && <div className="handover-box"><div><b><KeyRound size={15} /> Handover approved</b><p>{isReporter ? 'Share this one-time code with the claimant at handover.' : 'Enter the code shared by the reporter when you meet.'}</p>{isReporter && claim.handoverCode && <div className="handover-code">{claim.handoverCode}</div>}</div><form onSubmit={(event) => { event.preventDefault(); onAction(claim, 'complete', { handoverCode: code }); }}><label className="sr-only" htmlFor={`code-${claim._id}`}>Six-digit handover code</label><input id={`code-${claim._id}`} inputMode="numeric" pattern="\d{6}" maxLength="6" required value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ''))} placeholder="6-digit code" /><button className="button button-primary button-small">Complete handover</button></form></div>}
+    {claim.status === 'pending' && isReporter && <div className="claim-decision"><button className="button button-outline button-small danger-outline" disabled={busy} onClick={() => onDecide(claim, 'rejected')}>Decline</button><button className="button button-primary button-small" disabled={busy} onClick={() => onDecide(claim, 'approved')}><Check size={14} /> {busy ? 'Please wait…' : 'Approve claim'}</button></div>}
+    {claim.status === 'approved' && <div className="handover-box"><div><b><KeyRound size={15} /> Handover approved</b><p>{isReporter ? 'Share this one-time code with the claimant at handover.' : 'Enter the code shared by the reporter when you meet.'}</p>{isReporter && claim.handoverCode && <div className="handover-code">{claim.handoverCode}</div>}</div><form onSubmit={(event) => { event.preventDefault(); onAction(claim, 'complete', { handoverCode: code }); }}><label className="sr-only" htmlFor={`code-${claim._id}`}>Six-digit handover code</label><input id={`code-${claim._id}`} disabled={busy} inputMode="numeric" pattern="\d{6}" maxLength="6" required value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ''))} placeholder="6-digit code" /><button className="button button-primary button-small" disabled={busy}>{busy ? 'Please wait…' : 'Complete handover'}</button></form></div>}
     <div className="conversation">
       <div className="conversation-heading"><MessageCircle size={15} /> Conversation with {otherPerson?.name || 'the reporter'}</div>
       {claim.messages?.length > 0 ? <div className="message-list">{claim.messages.map((entry, index) => <div className={`message ${String(entry.sender) === user.id ? 'message-own' : ''}`} key={`${entry.createdAt}-${index}`}><b>{entry.senderName}</b><p>{entry.text}</p><small>{formatDate(entry.createdAt)}</small></div>)}</div> : <p className="no-messages">No messages yet. Keep personal contact details private until you’re comfortable.</p>}
-      {!closed && <form className="message-form" onSubmit={sendMessage}><input maxLength="1000" value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Write a message…" aria-label="Write a message" /><button className="icon-button send-button" aria-label="Send message" disabled={!message.trim()}><ArrowRight size={17} /></button></form>}
+      {!closed && <form className="message-form" onSubmit={sendMessage}><input maxLength="1000" disabled={busy} value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Write a message…" aria-label="Write a message" /><button className="icon-button send-button" aria-label="Send message" disabled={busy || !message.trim()}><ArrowRight size={17} /></button></form>}
     </div>
   </article>;
 }
 
-function MyItems({ user, onRequireAuth, setToast }) {
+function MyItems({ user, dataRevision, onRequireAuth, setToast }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -429,7 +451,7 @@ function MyItems({ user, onRequireAuth, setToast }) {
     api('/items/mine').then(({ items: rows }) => { if (active) setItems(rows); })
       .catch((e) => { if (active) setError(e.message); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [user, refresh]);
+  }, [user, refresh, dataRevision]);
   const updateStatus = async (item, status) => {
     try {
       await api(`/items/${item._id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) });
@@ -472,7 +494,7 @@ function MyItems({ user, onRequireAuth, setToast }) {
   </>;
 }
 
-function AdminReports({ user, onRequireAuth, setToast }) {
+function AdminReports({ user, dataRevision, onRequireAuth, setToast }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -500,7 +522,7 @@ function AdminReports({ user, onRequireAuth, setToast }) {
       .catch((requestError) => { if (active) setError(requestError.message); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [user, page, refresh]);
+  }, [user, page, refresh, dataRevision]);
 
   const updateStatus = async (item, status) => {
     setBusyId(item._id);
