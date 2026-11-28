@@ -9,7 +9,12 @@ export async function api(path, options = {}) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let response;
     try {
-      response = await fetch(`${API_ROOT}/api${path}`, { ...options, method, headers });
+      response = await fetch(`${API_ROOT}/api${path}`, {
+        ...options,
+        method,
+        headers,
+        ...(method === 'GET' ? { cache: 'no-store' } : {})
+      });
     } catch (error) {
       if (method !== 'GET' || attempt === 1) throw error;
       await new Promise((resolve) => setTimeout(resolve, 400));

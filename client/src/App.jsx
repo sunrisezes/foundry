@@ -18,10 +18,34 @@ function App() {
   const [reportOpen, setReportOpen] = useState(false);
   const [toast, setToast] = useState('');
   const [dataRevision, setDataRevision] = useState(0);
+  const [createdItem, setCreatedItem] = useState(null);
   const location = useLocation();
   const navigate = useNavigate();
   const pendingAction = useRef(null);
   const refreshData = () => setDataRevision((revision) => revision + 1);
+  const publishCreatedItem = (item) => {
+    setCreatedItem(item);
+    refreshData();
+    if (typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel('foundry-data');
+    channel.postMessage({ type: 'item-created', item });
+    channel.close();
+  };
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return undefined;
+    const channel = new BroadcastChannel('foundry-data');
+    const handleMessage = (event) => {
+      if (event.data?.type !== 'item-created' || !event.data.item) return;
+      setCreatedItem(event.data.item);
+      refreshData();
+    };
+    channel.addEventListener('message', handleMessage);
+    return () => {
+      channel.removeEventListener('message', handleMessage);
+      channel.close();
+    };
+  }, []);
 
   useEffect(() => {
     if (!localStorage.getItem('campus-token')) return;
@@ -115,9 +139,9 @@ function App() {
 
       <main className="page-container">
         <Routes>
-          <Route path="/" element={<Discover user={user} dataRevision={dataRevision} onRequireAuth={requireAuth} onReport={() => requireAuth(() => setReportOpen(true))} setToast={setToast} />} />
+          <Route path="/" element={<Discover user={user} dataRevision={dataRevision} createdItem={createdItem} onRequireAuth={requireAuth} onReport={() => requireAuth(() => setReportOpen(true))} setToast={setToast} />} />
           <Route path="/matches" element={<Matches user={user} dataRevision={dataRevision} onRequireAuth={requireAuth} setToast={setToast} />} />
-          <Route path="/claims" element={<Claims user={user} onDataChanged={refreshData} onRequireAuth={requireAuth} setToast={setToast} />} />
+          <Route path="/claims" element={<Claims user={user} dataRevision={dataRevision} onDataChanged={refreshData} onRequireAuth={requireAuth} setToast={setToast} />} />
           <Route path="/my-items" element={<MyItems user={user} dataRevision={dataRevision} onRequireAuth={requireAuth} setToast={setToast} />} />
           <Route path="/admin/reports" element={<AdminReports user={user} dataRevision={dataRevision} onRequireAuth={requireAuth} setToast={setToast} />} />
           <Route path="/about" element={<InfoPage page="about" />} />
@@ -162,8 +186,8 @@ function App() {
       </footer>
 
       {authOpen && <AuthModal onClose={() => setAuthOpen(false)} onAuth={onAuth} />}
-      {reportOpen && <ReportModal onClose={() => setReportOpen(false)} onCreated={(matches) => {
-        refreshData();
+      {reportOpen && <ReportModal onClose={() => setReportOpen(false)} onCreated={(item, matches) => {
+        publishCreatedItem(item);
         setReportOpen(false);
         setToast(matches.length ? `${matches.length} potential ${matches.length === 1 ? 'match' : 'matches'} found.` : 'Your report is live. We’ll keep looking for a match.');
       }} />}
@@ -172,7 +196,7 @@ function App() {
   );
 }
 
-function Discover({ user, dataRevision, onRequireAuth, onReport, setToast }) {
+function Discover({ user, dataRevision, createdItem, onRequireAuth, onReport, setToast }) {
   const [items, setItems] = useState([]);
   const [filters, setFilters] = useState({ search: '', type: '', category: '', locationTag: '' });
   const [loading, setLoading] = useState(true);
@@ -181,6 +205,7 @@ function Discover({ user, dataRevision, onRequireAuth, onReport, setToast }) {
   const [claimItem, setClaimItem] = useState(null);
   const [sortNewest, setSortNewest] = useState(true);
   const [refresh, setRefresh] = useState(0);
+  const appliedCreatedItem = useRef('');
 
   useEffect(() => {
     let active = true;
@@ -195,6 +220,18 @@ function Discover({ user, dataRevision, onRequireAuth, onReport, setToast }) {
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [filters, refresh, dataRevision]);
+
+  useEffect(() => {
+    if (!createdItem || appliedCreatedItem.current === createdItem._id) return;
+    appliedCreatedItem.current = createdItem._id;
+    const search = filters.search.trim().toLowerCase();
+    const matchesFilters = (!filters.type || createdItem.type === filters.type)
+      && (!filters.category || createdItem.category === filters.category)
+      && (!filters.locationTag || createdItem.locationTag === filters.locationTag)
+      && (!search || createdItem.title.toLowerCase().includes(search) || createdItem.description.toLowerCase().includes(search));
+    if (!matchesFilters) return;
+    setItems((current) => [createdItem, ...current.filter((item) => item._id !== createdItem._id)]);
+  }, [createdItem, filters]);
 
   const displayed = useMemo(() => [...items].sort((a, b) => sortNewest
     ? new Date(b.createdAt) - new Date(a.createdAt)
@@ -640,7 +677,7 @@ function ReportModal({ onClose, onCreated }) {
     try {
       const result = await api('/items', { method: 'POST', body: data });
       setMatches(result.matches || []);
-      onCreated(result.matches || []);
+      onCreated(result.item, result.matches || []);
     } catch (requestError) { setError(requestError.message); } finally { setBusy(false); }
   };
   return <Modal onClose={onClose}><form className="form-panel report-form" onSubmit={submit}>
