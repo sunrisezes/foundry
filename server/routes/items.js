@@ -227,12 +227,15 @@ router.get('/admin', protect, adminOnly, async (req, res, next) => {
 
 router.get('/:id/matches', protect, async (req, res, next) => {
   try {
-    const item = await Item.findById(req.params.id).select('postedBy');
-    if (!item || item.deletedAt) return res.status(404).json({ message: 'Item not found.' });
+    const item = await Item.findOne({ _id: req.params.id, deletedAt: null }).select('postedBy type');
+    if (!item) return res.status(404).json({ message: 'Item not found.' });
     if (!item.postedBy.equals(req.user._id) && req.user.role !== 'admin') {
       return res.status(403).json({ message: 'Only the reporter can view this item’s match list.' });
     }
-    const matches = await Match.find({ $or: [{ lostItem: item._id }, { foundItem: item._id }] })
+    if (item.type !== 'lost' && req.user.role !== 'admin') {
+      return res.status(403).json({ message: 'Only lost reports have a My matches list.' });
+    }
+    const matches = await Match.find(item.type === 'lost' ? { lostItem: item._id } : { foundItem: item._id })
       .populate({ path: 'lostItem', select: '-embedding', populate: { path: 'postedBy', select: 'name department' } })
       .populate({ path: 'foundItem', select: '-embedding', populate: { path: 'postedBy', select: 'name department' } })
       .sort({ createdAt: -1, totalScore: -1 }).lean();

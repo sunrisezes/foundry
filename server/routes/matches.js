@@ -7,6 +7,11 @@ import { areItemsCompatible } from '../services/visionMatcher.js';
 
 const router = Router();
 
+export function isLostReporter(match, userId) {
+  const reporterId = match.lostItem?.postedBy?._id || match.lostItem?.postedBy;
+  return String(reporterId) === String(userId);
+}
+
 router.get('/events', protect, (req, res) => {
   res.set({
     'Content-Type': 'text/event-stream',
@@ -21,11 +26,9 @@ router.get('/events', protect, (req, res) => {
 
 router.get('/', protect, async (req, res, next) => {
   try {
-    const userItems = await Item.find({ postedBy: req.user._id, deletedAt: null }).select('_id').lean();
+    const userItems = await Item.find({ postedBy: req.user._id, type: 'lost', deletedAt: null }).select('_id').lean();
     const ids = userItems.map((item) => item._id);
-    const matches = await Match.find({
-      $or: [{ lostItem: { $in: ids } }, { foundItem: { $in: ids } }]
-    })
+    const matches = await Match.find({ lostItem: { $in: ids } })
       .populate({ path: 'lostItem', match: { deletedAt: null }, select: '-embedding', populate: { path: 'postedBy', select: 'name department' } })
       .populate({ path: 'foundItem', match: { deletedAt: null }, select: '-embedding', populate: { path: 'postedBy', select: 'name department' } })
       .sort({ createdAt: -1, totalScore: -1 }).lean();
@@ -36,6 +39,7 @@ router.get('/', protect, async (req, res, next) => {
       publishMatchUpdates();
     }
     const visibleMatches = matches.filter((match) => match.lostItem && match.foundItem
+      && isLostReporter(match, req.user._id)
       && (match.source === 'claim' || areItemsCompatible(match.lostItem, match.foundItem, match.visualScore)));
     return res.json({ matches: visibleMatches });
   } catch (error) {
@@ -55,9 +59,8 @@ router.patch('/:id', protect, async (req, res, next) => {
     if (match.lostItem.deletedAt || match.foundItem.deletedAt) {
       return res.status(409).json({ message: 'This match includes a report that has been removed.' });
     }
-    const isParticipant = match.lostItem.postedBy.equals(req.user._id) || match.foundItem.postedBy.equals(req.user._id);
-    if (!isParticipant && req.user.role !== 'admin') {
-      return res.status(403).json({ message: 'Only a reporter in this match can update it.' });
+    if (!isLostReporter(match, req.user._id) && req.user.role !== 'admin') {
+      return res.status(403).json({ message: 'Only the lost-item reporter can update this match.' });
     }
     match.status = status;
     await match.save();

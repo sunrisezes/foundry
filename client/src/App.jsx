@@ -199,7 +199,11 @@ function App() {
       {reportOpen && <ReportModal onClose={() => setReportOpen(false)} onCreated={(item, matches) => {
         publishCreatedItem(item);
         setReportOpen(false);
-        setToast(matches.length ? `${matches.length} potential ${matches.length === 1 ? 'match' : 'matches'} found.` : 'Your report is live. We’ll keep looking for a match.');
+        setToast(matches.length
+          ? item.type === 'lost'
+            ? `${matches.length} potential ${matches.length === 1 ? 'match' : 'matches'} found for your lost report.`
+            : `${matches.length} potential ${matches.length === 1 ? 'match' : 'matches'} found for lost reporters.`
+          : 'Your report is live. We’ll keep looking for a match.');
       }} />}
       {toast && <div role="status" className="toast"><Check size={17} />{toast}<button onClick={() => setToast('')} aria-label="Dismiss"><X size={15} /></button></div>}
     </div>
@@ -422,13 +426,13 @@ function Matches({ user, dataRevision, onRequireAuth, setToast }) {
       setReload((value) => value + 1);
     } catch (e) { setError(e.message); }
   };
-  if (!user) return <SignInPrompt title="Your matches, all in one place." detail="Sign in to see reports that look like the things you’ve lost or found." onClick={() => onRequireAuth()} />;
+  if (!user) return <SignInPrompt title="Your matches, all in one place." detail="Sign in to see possible matches for your lost reports." onClick={() => onRequireAuth()} />;
   return <div className="subpage">
     <PageHeader eyebrow="THE CONNECTIONS" title="Your matches" description="A visual clue could be the missing piece." icon={<Sparkles size={20} />} />
     {error && <ErrorBanner message={error} onRetry={() => setReload(reload + 1)} />}
     {loading ? <Loader /> : matches.length ? <div className="match-list">{matches.map((match) => {
-      const mine = match.lostItem?.postedBy?._id === user.id ? match.lostItem : match.foundItem;
-      const other = mine?._id === match.lostItem?._id ? match.foundItem : match.lostItem;
+      const mine = match.lostItem;
+      const other = match.foundItem;
       if (!mine || !other) return null;
       return <article className="match-card" key={match._id}>
         <div className="match-images"><img src={imageUrl(mine.imageUrl)} alt={mine.title} /><span className="match-link-icon"><Sparkles size={15} /></span><img src={imageUrl(other.imageUrl)} alt={other.title} /></div>
@@ -436,7 +440,7 @@ function Matches({ user, dataRevision, onRequireAuth, setToast }) {
         <div className="match-score"><b>{Math.round(match.totalScore * 100)}<small>%</small></b><span>match score</span><div className="score-progress"><i style={{ width: `${Math.round(match.totalScore * 100)}%` }} /></div></div>
         {match.status === 'pending' && <div className="match-actions"><button className="button button-outline button-small" onClick={() => updateMatch(match, 'dismissed')}>Not a match</button><button className="button button-primary button-small" onClick={() => updateMatch(match, 'confirmed')}>This could be it <ArrowRight size={14} /></button></div>}
       </article>;
-    })}</div> : <div className="empty-state"><span className="empty-illustration"><Sparkles size={24} /></span><h3>No matches yet</h3><p>When your reports look like an item someone else posted, we’ll show the connection here.</p><Link className="button button-primary" to="/my-items">View my reports <ArrowRight size={15} /></Link></div>}
+    })}</div> : <div className="empty-state"><span className="empty-illustration"><Sparkles size={24} /></span><h3>No matches yet</h3><p>When a found report looks like one of your lost reports, we’ll show the connection here.</p><Link className="button button-primary" to="/my-items">View my reports <ArrowRight size={15} /></Link></div>}
   </div>;
 }
 
@@ -794,7 +798,7 @@ const infoPages = {
     icon: <BookOpen size={20} />,
     sections: [
       { title: '01 · Post a report', body: 'Sign in, choose Lost or Found, add a clear photo, and include the date and campus zone. Avoid sharing sensitive personal information in the public description.' },
-      { title: '02 · Review possible matches', body: 'Foundry compares the photo and report details with open reports of the opposite type. Potential matches appear in My matches for the people who posted them.' },
+      { title: '02 · Review possible matches', body: 'Foundry compares the photo and report details with open reports of the opposite type. Potential matches appear in My matches only for the person who posted the lost report.' },
       { title: '03 · Verify a claim', body: 'If a found item may be yours, submit a claim with a detail that helps identify it. The reporter can review the answer and message you through the claims page.' },
       { title: '04 · Complete the handover', body: 'If the reporter approves the claim, coordinate a public campus handover. Use the one-time handover code to mark the item resolved.' }
     ]
