@@ -55,10 +55,29 @@ test('scores a manually linked claim using the same weighted match factors', () 
 test('rejects cross-category visual matches without shared identifying words', () => {
   assert.equal(areItemsCompatible(
     { category: 'ID & Cards', title: 'rtx', description: 'rtx color' },
-    { category: 'Other', title: 'shoes', description: 'red shoes' }
+    { category: 'Other', title: 'shoes', description: 'red shoes' },
+    0.93
   ), false);
   assert.equal(areItemsCompatible(
     { category: 'ID & Cards', title: 'rtx', description: 'rtx color' },
     { category: 'Other', title: 'rtx', description: 'graphics card' }
+  ), true);
+});
+
+test('rejects same-category false positives unless image or text evidence is strong', () => {
+  assert.equal(areItemsCompatible(
+    { category: 'Other', title: 'watch', description: 'titan dial' },
+    { category: 'Other', title: 'shoe', description: 'red sneaker' },
+    0.922
+  ), false);
+  assert.equal(areItemsCompatible(
+    { category: 'Other', title: 'shoes', description: 'red shoes' },
+    { category: 'Other', title: 'shoe', description: 'red sneaker' },
+    0.93
+  ), true);
+  assert.equal(areItemsCompatible(
+    { category: 'Other', title: 'unknown item', description: '' },
+    { category: 'Other', title: 'unidentified item', description: '' },
+    0.99
   ), true);
 });

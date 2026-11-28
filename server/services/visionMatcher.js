@@ -175,10 +175,10 @@ function itemWords(item) {
     .filter((word) => word.length > 2 && !GENERIC_ITEM_WORDS.has(word)));
 }
 
-export function areItemsCompatible(first, second) {
-  if (first.category === second.category) return true;
+export function areItemsCompatible(first, second, visualScore = 0) {
   const secondWords = itemWords(second);
-  return [...itemWords(first)].some((word) => secondWords.has(word));
+  const sharesIdentifyingTerm = [...itemWords(first)].some((word) => secondWords.has(word));
+  return sharesIdentifyingTerm || visualScore >= 0.97;
 }
 
 export function scoreItemPair(first, second) {
@@ -207,7 +207,7 @@ export async function findAndSaveMatches(item) {
     const { totalScore } = scores;
     const lostItem = item.type === 'lost' ? item._id : candidate._id;
     const foundItem = item.type === 'found' ? item._id : candidate._id;
-    if (!areItemsCompatible(item, candidate) || totalScore < MATCH_THRESHOLD) {
+    if (!areItemsCompatible(item, candidate, scores.visualScore) || totalScore < MATCH_THRESHOLD) {
       await Match.deleteOne({ lostItem, foundItem, source: { $ne: 'claim' } });
       continue;
     }
