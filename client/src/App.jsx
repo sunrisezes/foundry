@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import {
   ArrowDownUp, ArrowRight, Bell, BookOpen, Check, ChevronDown, CircleHelp, Clock3, FileText, Filter,
   KeyRound, LayoutGrid, LogOut, Mail, MapPin, MessageCircle, Package, Pencil, Plus, Search, Send, ShieldCheck,
@@ -19,6 +19,7 @@ function App() {
   const [toast, setToast] = useState('');
   const [dataRevision, setDataRevision] = useState(0);
   const [createdItem, setCreatedItem] = useState(null);
+  const [hasLostReports, setHasLostReports] = useState(null);
   const location = useLocation();
   const navigate = useNavigate();
   const pendingAction = useRef(null);
@@ -32,6 +33,7 @@ function App() {
   };
   const publishCreatedItem = (item) => {
     setCreatedItem(item);
+    if (item.type === 'lost') setHasLostReports(true);
     refreshData();
     if (typeof BroadcastChannel === 'undefined') return;
     const channel = new BroadcastChannel('foundry-data');
@@ -70,6 +72,22 @@ function App() {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    if (!user) {
+      setHasLostReports(null);
+      return () => { active = false; };
+    }
+    api('/items/mine').then(({ items }) => {
+      if (active) setHasLostReports(items.some((item) => item.type === 'lost' && !item.deletedAt));
+    }).catch((error) => {
+      if (!active) return;
+      setHasLostReports(null);
+      setToast(`Could not check your lost reports: ${error.message}`);
+    });
+    return () => { active = false; };
+  }, [user, dataRevision]);
+
+  useEffect(() => {
     if (location.state?.notice) {
       setToast(location.state.notice);
       window.history.replaceState({}, document.title);
@@ -86,12 +104,14 @@ function App() {
     localStorage.removeItem('campus-token');
     localStorage.removeItem('campus-user');
     setUser(null);
+    setHasLostReports(null);
     setToast('You have signed out.');
   };
   const onAuth = (session) => {
     localStorage.setItem('campus-token', session.token);
     localStorage.setItem('campus-user', JSON.stringify(session.user));
     setUser(session.user);
+    setHasLostReports(null);
     setAuthOpen(false);
     setToast(`Welcome, ${session.user.name.split(' ')[0]}.`);
     const action = pendingAction.current;
@@ -117,7 +137,7 @@ function App() {
           </Link>
           <nav id="main-navigation" className="main-nav" aria-label="Main navigation">
             <NavLink end to="/">Discover</NavLink>
-            <NavLink to="/matches">My matches</NavLink>
+            {hasLostReports !== false && <NavLink to="/matches">My matches</NavLink>}
             <NavLink to="/claims">Claims</NavLink>
             <NavLink to="/my-items">My reports</NavLink>
             <div className="mobile-nav-extra">
@@ -150,9 +170,9 @@ function App() {
       <main className="page-container">
         <Routes>
           <Route path="/" element={<Discover user={user} dataRevision={dataRevision} createdItem={createdItem} onRequireAuth={requireAuth} onReport={() => requireAuth(() => setReportOpen(true))} onMatchesChanged={publishMatchesChanged} setToast={setToast} />} />
-          <Route path="/matches" element={<Matches user={user} dataRevision={dataRevision} onRequireAuth={requireAuth} setToast={setToast} />} />
+          <Route path="/matches" element={user && hasLostReports === false ? <Navigate to="/" replace /> : <Matches user={user} dataRevision={dataRevision} onRequireAuth={requireAuth} setToast={setToast} />} />
           <Route path="/claims" element={<Claims user={user} dataRevision={dataRevision} onDataChanged={refreshData} onRequireAuth={requireAuth} setToast={setToast} />} />
-          <Route path="/my-items" element={<MyItems user={user} dataRevision={dataRevision} onRequireAuth={requireAuth} setToast={setToast} />} />
+          <Route path="/my-items" element={<MyItems user={user} dataRevision={dataRevision} onDataChanged={refreshData} onRequireAuth={requireAuth} setToast={setToast} />} />
           <Route path="/admin/reports" element={<AdminReports user={user} dataRevision={dataRevision} onRequireAuth={requireAuth} setToast={setToast} />} />
           <Route path="/about" element={<InfoPage page="about" />} />
           <Route path="/how-it-works" element={<InfoPage page="how-it-works" />} />
@@ -172,7 +192,7 @@ function App() {
           <nav className="footer-nav" aria-label="Explore">
             <h2>Explore</h2>
             <NavLink end to="/">Discover reports</NavLink>
-            <NavLink to="/matches">My matches</NavLink>
+            {hasLostReports !== false && <NavLink to="/matches">My matches</NavLink>}
             <NavLink to="/claims">Claims & messages</NavLink>
             <NavLink to="/my-items">My reports</NavLink>
           </nav>
@@ -523,7 +543,7 @@ function ClaimCard({ claim, user, busy, onDecide, onAction }) {
   </article>;
 }
 
-function MyItems({ user, dataRevision, onRequireAuth, setToast }) {
+function MyItems({ user, dataRevision, onDataChanged, onRequireAuth, setToast }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -541,6 +561,7 @@ function MyItems({ user, dataRevision, onRequireAuth, setToast }) {
     try {
       await api(`/items/${item._id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) });
       setToast(status === 'resolved' ? 'Report marked as resolved.' : 'Report reopened.');
+      onDataChanged();
       setRefresh((value) => value + 1);
     } catch (e) { setError(e.message); }
   };
@@ -549,6 +570,7 @@ function MyItems({ user, dataRevision, onRequireAuth, setToast }) {
     try {
       await api(`/items/${item._id}`, { method: 'DELETE' });
       setToast('Report removed from the board. Its deletion is recorded.');
+      onDataChanged();
       setRefresh((value) => value + 1);
     } catch (e) { setError(e.message); }
   };
@@ -556,6 +578,7 @@ function MyItems({ user, dataRevision, onRequireAuth, setToast }) {
     try {
       await api(`/items/${item._id}/restore`, { method: 'PATCH' });
       setToast('Report restored to your reports.');
+      onDataChanged();
       setRefresh((value) => value + 1);
     } catch (e) { setError(e.message); }
   };
@@ -568,12 +591,13 @@ function MyItems({ user, dataRevision, onRequireAuth, setToast }) {
       <img src={imageUrl(item.imageUrl)} alt={item.title} /><div className="my-item-main"><div className="item-meta"><span>{item.type}</span><span className="meta-dot" />{item.category}</div><h3>{item.title}</h3><p><MapPin size={14} />{item.locationTag} · Reported {formatDate(item.createdAt)}</p></div>
       <span className={`status-pill ${item.deletedAt ? 'status-deleted' : `status-${item.status}`}`}>{item.deletedAt ? 'Deleted' : item.status}</span>
       {item.deletedAt && <small className="deleted-record-note">Removed {formatDate(item.deletedAt)} · retained in database</small>}
-      <div className="my-item-actions">{item.deletedAt ? <button className="button button-outline button-small" onClick={() => restoreItem(item)}>Restore</button> : <><Link className="button button-outline button-small" to="/matches"><Sparkles size={14} /> Matches</Link>{['open', 'matched'].includes(item.status) && <button className="button button-outline button-small" onClick={() => setEditingItem(item)}><Pencil size={13} /> Edit</button>}{user.role === 'admin' && (item.status === 'resolved' ? <button className="button button-outline button-small" onClick={() => updateStatus(item, 'open')}>Reopen</button> : <button className="button button-outline button-small" onClick={() => updateStatus(item, 'resolved')}>Resolve</button>)}<button className="icon-button delete-button" onClick={() => removeItem(item)} aria-label={`Remove ${item.title}`}><X size={17} /></button></>}</div>
+      <div className="my-item-actions">{item.deletedAt ? <button className="button button-outline button-small" onClick={() => restoreItem(item)}>Restore</button> : <>{item.type === 'lost' && <Link className="button button-outline button-small" to="/matches"><Sparkles size={14} /> Matches</Link>}{['open', 'matched'].includes(item.status) && <button className="button button-outline button-small" onClick={() => setEditingItem(item)}><Pencil size={13} /> Edit</button>}{user.role === 'admin' && (item.status === 'resolved' ? <button className="button button-outline button-small" onClick={() => updateStatus(item, 'open')}>Reopen</button> : <button className="button button-outline button-small" onClick={() => updateStatus(item, 'resolved')}>Resolve</button>)}<button className="icon-button delete-button" onClick={() => removeItem(item)} aria-label={`Remove ${item.title}`}><X size={17} /></button></>}</div>
     </article>)}</div> : <div className="empty-state"><span className="empty-illustration"><BookOpen size={24} /></span><h3>You haven’t posted yet</h3><p>Tell the campus community what’s missing or what you found.</p><Link className="button button-primary" to="/" state={{ notice: 'Use “Report an item” to add your first report.' }}>Explore the board <ArrowRight size={15} /></Link></div>}
   </div>
   {editingItem && <EditItemModal item={editingItem} onClose={() => setEditingItem(null)} onSaved={() => {
     setEditingItem(null);
     setToast('Your report has been updated and matches refreshed.');
+    onDataChanged();
     setRefresh((value) => value + 1);
   }} />}
   </>;
